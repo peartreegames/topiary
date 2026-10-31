@@ -250,11 +250,21 @@ pub const State = struct {
         try stream.endObject();
     }
 
-    fn resolveClassByName(vm: *Vm, name: []const u8) ?Value {
+    fn resolveConstantByName(vm: *Vm, comptime kind: Value.Obj.DataType, name: []const u8) ?Value {
         for (vm.bytecode.constants) |c| {
-            if (c == .obj and c.obj.data == .class) {
-                if (std.mem.eql(u8, c.obj.data.class.name, name)) return c;
+            if (c == .obj and c.obj.data == kind) {
+                if (std.mem.eql(u8, @field(c.obj.data, @tagName(kind)).name, name)) return c;
             }
+        }
+        return null;
+    }
+
+    fn currentMemberIndex(root: *const std.json.ObjectMap, base_ref: []const u8, saved_index: usize, members: []const []const u8) ?u8 {
+        const saved = root.get(base_ref) orelse return null;
+        const saved_members = saved.object.get("enum").?.object.get("values").?.array.items;
+        if (saved_index >= saved_members.len) return null;
+        for (members, 0..) |member, i| {
+            if (std.mem.eql(u8, member, saved_members[saved_index].string)) return @intCast(i);
         }
         return null;
     }
@@ -336,12 +346,10 @@ pub const State = struct {
                 try refs.put(vm.alloc, base_id, value);
                 break :blk value;
             };
-            return .{
-                .enum_value = .{
-                    .base = base.obj,
-                    .index = @intCast(v.object.get("index").?.integer),
-                },
-            };
+            if (base != .obj) return Void;
+            // Matched by member name, so members added or reordered since the save keep their meaning
+            const index = currentMemberIndex(root, base_ref.string, @intCast(v.object.get("index").?.integer), base.obj.data.@"enum".values) orelse return Void;
+            return .{ .enum_value = .{ .base = base.obj, .index = index } };
         }
         if (entry.object.get("list")) |v| {
             const base = vm.stack.count;
@@ -388,6 +396,11 @@ pub const State = struct {
             return result;
         }
         if (entry.object.get("enum")) |v| {
+            // The compiled enum, not a copy: switch and Set compare enum values by base identity
+            if (resolveConstantByName(vm, .@"enum", v.object.get("name").?.string)) |compiled| {
+                if (id) |uuid| try refs.put(vm.alloc, uuid, compiled);
+                return compiled;
+            }
             const values_items = v.object.get("values").?.array.items;
             const vals = try vm.alloc.alloc([]const u8, values_items.len);
             for (values_items, 0..) |t, i| vals[i] = try vm.alloc.dupe(u8, t.string);
@@ -406,7 +419,7 @@ pub const State = struct {
         if (entry.object.get("class")) |v| {
             const name = v.object.get("name").?.string;
             // Resolve class from module constants if available (correct methods)
-            if (resolveClassByName(vm, name)) |class_value| {
+            if (resolveConstantByName(vm, .class, name)) |class_value| {
                 if (id) |uuid| try refs.put(vm.alloc, uuid, class_value);
                 return class_value;
             }
@@ -434,7 +447,7 @@ pub const State = struct {
             const ser_fields = v.object.get("fields").?.array.items;
 
             // Resolve or create the base class
-            const class_obj = if (resolveClassByName(vm, class_name)) |cv| cv.obj else blk: {
+            const class_obj = if (resolveConstantByName(vm, .class, class_name)) |cv| cv.obj else blk: {
                 // Create stub class from field names in the instance data
                 var stub_fields = try vm.alloc.alloc(Class.Member, ser_fields.len);
                 for (ser_fields, 0..) |f, i| {

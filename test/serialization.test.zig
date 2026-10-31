@@ -515,6 +515,58 @@ test "State Same-Script Round-Trip" {
     try testing.expectEqual(@as(f32, 20), vm2.globals[0].number);
 }
 
+fn globalNamed(vm: *Vm, name: []const u8) Value {
+    for (vm.bytecode.global_symbols) |sym| {
+        if (std.mem.eql(u8, sym.name, name)) return vm.globals[sym.index];
+    }
+    unreachable;
+}
+
+test "State Enum Value Resolves To Compiled Enum" {
+    const saved_case =
+        \\ enum Member { Alvin, Waylon }
+        \\ var leader = Member.Waylon
+    ;
+    const loaded_case =
+        \\ enum Member { Ell, Alvin, Waylon }
+        \\ var leader = Member.Alvin
+        \\ var cased = false
+        \\ switch leader {
+        \\     Member.Waylon: cased = true
+        \\ }
+        \\ var set = Set{Member.Waylon}
+        \\ var held = set.has(leader)
+    ;
+    const alloc = testing.allocator;
+
+    var mod = try Module.initEmpty(allocator, std.testing.io);
+    defer mod.deinit();
+    var vm = try initTestVm(saved_case, mod, false);
+    defer vm.deinit();
+    defer (@as(*TestRunner, @fieldParentPtr("runner", vm.runner))).deinit();
+    defer vm.bytecode.free(alloc);
+    try vm.interpret();
+
+    var data: std.Io.Writer.Allocating = .init(alloc);
+    defer data.deinit();
+    try State.serialize(&vm, &data.writer);
+
+    var mod2 = try Module.initEmpty(allocator, std.testing.io);
+    defer mod2.deinit();
+    var vm2 = try initTestVm(loaded_case, mod2, false);
+    defer vm2.deinit();
+    defer (@as(*TestRunner, @fieldParentPtr("runner", vm2.runner))).deinit();
+    defer vm2.bytecode.free(alloc);
+
+    var reader = std.Io.Reader.fixed(data.written());
+    try State.deserialize(&vm2, &reader);
+    try vm2.interpret();
+
+    try testing.expectEqual(@as(u8, 2), globalNamed(&vm2, "leader").enum_value.index);
+    try testing.expect(globalNamed(&vm2, "cased").bool);
+    try testing.expect(globalNamed(&vm2, "held").bool);
+}
+
 test "State Cross-Module Class Resolution" {
     const script1 =
         \\ class Foo {
