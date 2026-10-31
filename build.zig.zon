@@ -2,6 +2,7 @@
     .name = .topiary,
     .fingerprint = 0xbed0bd749e79c511,
     .version = "0.24.0",
+    .minimum_zig_version = "0.17.0",
     .paths = .{""},
     .dependencies = .{},
 }
