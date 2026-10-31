@@ -121,6 +121,24 @@ test "Stamp preserves existing IDs" {
     try std.testing.expect(std.mem.indexOf(u8, result, "\"inner\" @") != null);
 }
 
+test "Stamp replaces malformed IDs" {
+    const input =
+        \\ === START {
+        \\     :: "Partial"@1234
+        \\     :: "Bare"@
+        \\ }
+    ;
+    const mod = try parser_test.parseSource(input);
+    defer mod.deinit();
+    const result = try Stamp.stampFile(mod.entry, std.testing.allocator);
+    defer std.testing.allocator.free(result);
+
+    try std.testing.expect(std.mem.indexOf(u8, result, "@1234") == null);
+    const mod2 = try parser_test.parseSource(result);
+    defer mod2.deinit();
+    try std.testing.expectEqual(@as(usize, 0), try Locale.checkFile(mod2.entry));
+}
+
 test "Stamp handles dialogue with tags" {
     const input =
         \\ === START {

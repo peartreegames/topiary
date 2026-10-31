@@ -141,8 +141,6 @@ fn appendSegmentBytes(allocator: std.mem.Allocator, buf: *std.ArrayList(u8), seg
 }
 
 pub const Locale = struct {
-    // This could be refactored to a fmt with an option to add localization ids
-    // Would need to modify so every node in the ast writes its output
     pub fn checkFileAtPath(full_path: []const u8, allocator: std.mem.Allocator) !usize {
         var mod = try Module.init(allocator, default_io, full_path);
         defer mod.deinit();
@@ -156,32 +154,6 @@ pub const Locale = struct {
         var count: usize = 0;
         try walkLocalizable(tree.root, CheckContext{ .count = &count }, CheckContext.onLeaf);
         return count;
-    }
-
-    pub fn validateFileAtPath(full_path: []const u8, allocator: std.mem.Allocator) ![]const u8 {
-        var mod = try Module.init(allocator, default_io, full_path);
-        defer mod.deinit();
-        try mod.resolveIncludes();
-        try mod.entry.buildTree();
-        return validateFile(mod.entry, allocator);
-    }
-
-    pub fn validateFile(file: *module.File, alloc: std.mem.Allocator) ![]const u8 {
-        const source = file.source orelse return error.FileSourceNotLoaded;
-        const tree = file.tree orelse return error.FileTreeNotLoaded;
-        var buf: std.ArrayList(u8) = .empty;
-        defer buf.deinit(alloc);
-        var last_pos: usize = 0;
-
-        try walkLocalizable(tree.root, LocalizeContext{
-            .alloc = alloc,
-            .source = source,
-            .buf = &buf,
-            .last_pos = &last_pos,
-        }, LocalizeContext.onLeaf);
-
-        try buf.appendSlice(alloc, source[last_pos..]);
-        return buf.toOwnedSlice(alloc);
     }
 
     fn walkLocalizable(stmts: []const Statement, context: anytype, comptime onLeaf: fn (@TypeOf(context), *const Statement) @TypeOf(context).Error!void) @TypeOf(context).Error!void {
@@ -207,49 +179,6 @@ pub const Locale = struct {
             }
         }
     }
-
-    const LocalizeContext = struct {
-        alloc: std.mem.Allocator,
-        source: []const u8,
-        buf: *std.ArrayList(u8),
-        last_pos: *usize,
-
-        pub const Error = error{ OutOfMemory, NoSpaceLeft };
-
-        fn onLeaf(ctx: LocalizeContext, stmt: *const Statement) @This().Error!void {
-            const has_valid_source_id = switch (stmt.type) {
-                .choice => |c| c.id_token != null and !UUID.isEmpty(c.id),
-                .dialogue => |d| d.id_token != null and !UUID.isEmpty(d.id),
-                else => unreachable,
-            };
-            if (has_valid_source_id) return;
-
-            const id_token: ?Token = switch (stmt.type) {
-                .choice => |c| c.id_token,
-                .dialogue => |d| d.id_token,
-                else => null,
-            };
-
-            // Position after the closing " (handles both simple and interpolated strings)
-            const after_quote: ?usize = switch (stmt.type) {
-                .choice => |c| c.content.token.start + c.content.type.string.raw.len + 1,
-                .dialogue => |d| d.content.token.start + d.content.type.string.raw.len + 1,
-                else => null,
-            };
-            if (after_quote == null) return;
-
-            // Copy source up to: the @ char if replacing, or after closing " if inserting
-            const copy_end = if (id_token) |idt| idt.start else after_quote.?;
-            try ctx.buf.appendSlice(ctx.alloc, ctx.source[ctx.last_pos.*..copy_end]);
-
-            const new_id = UUID.new();
-            var tmp: [UUID.Size + 1]u8 = undefined;
-            _ = try std.fmt.bufPrint(&tmp, "@{s}", .{new_id});
-            try ctx.buf.appendSlice(ctx.alloc, &tmp);
-
-            ctx.last_pos.* = if (id_token) |idt| idt.end else after_quote.?;
-        }
-    };
 
     const CheckContext = struct {
         count: *usize,
