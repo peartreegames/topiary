@@ -677,7 +677,7 @@ pub const Vm = struct {
                 },
                 .jump => {
                     const dest = self.takeInt(C.JUMP);
-                    if (self.jump_requests.pop()) |req| {
+                    if (self.takeSkippedRequest(dest)) |req| {
                         self.currentFrame().ip = req;
                         continue;
                     }
@@ -1206,11 +1206,7 @@ pub const Vm = struct {
                     self.choices_freed = false;
                     self.choices_list.clearRetainingCapacity();
                     if (is_in_jump) {
-                        const next_target = self.jump_requests.last().?;
-                        // If the current IP is the target, pop it.
-                        if (self.currentFrame().ip >= next_target) {
-                            _ = self.jump_requests.pop();
-                        } else continue;
+                        if (!self.dropPassedRequests()) continue;
                     }
 
                     self.is_waiting = true;
@@ -1287,10 +1283,7 @@ pub const Vm = struct {
                     self.choices_freed = false;
                     self.choices_list.clearRetainingCapacity();
                     if (is_in_jump) {
-                        const next_target = self.jump_requests.last().?;
-                        if (self.currentFrame().ip >= next_target) {
-                            _ = self.jump_requests.pop();
-                        } else continue;
+                        if (!self.dropPassedRequests()) continue;
                     }
 
                     if (self.current_choices.len == 0) {
@@ -1360,6 +1353,33 @@ pub const Vm = struct {
             .modulus => @mod(left, right),
             else => return error.InvalidOperation,
         };
+    }
+
+    // Only a jump that would skip over a requested target may be redirected to
+    // it. Jumps inside functions, loops and conditionals must run as compiled.
+    fn takeSkippedRequest(self: *Vm, dest: C.JUMP) ?C.JUMP {
+        if (self.frames.count > 1) return null;
+        const ip = self.currentFrame().ip;
+        var i = self.jump_requests.items.len;
+        while (i > 0) {
+            i -= 1;
+            const req = self.jump_requests.items[i];
+            if (req >= dest) return null;
+            if (req >= ip) {
+                self.jump_requests.shrinkRetainingCapacity(i);
+                return req;
+            }
+        }
+        return null;
+    }
+
+    // Returns true when no requested target is still ahead.
+    fn dropPassedRequests(self: *Vm) bool {
+        while (self.jump_requests.last()) |req| {
+            if (req > self.currentFrame().ip) return false;
+            _ = self.jump_requests.pop();
+        }
+        return true;
     }
 
     fn prepareDivert(self: *Vm, anchor_idx: C.CONSTANT) !void {
