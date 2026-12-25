@@ -245,26 +245,58 @@ pub const Lexer = struct {
     }
 
     fn readString(self: *Lexer) void {
-        var count: usize = 0;
-        var is_string = true;
-        while (true) {
-            // multi line strings not supported
-            if (self.char == '\n' or self.char == 0) break;
-            if (self.char == '\\') {
-                self.readChar(); // consume '\'
-                self.readChar(); // consume the escaped character
-                continue;
-            }
+        var budget: usize = 4096;
+        const end = self.nestedStringEnd(self.position, &budget) orelse self.plainStringEnd();
+        while (self.position < end) self.readChar();
+    }
 
-            if (self.char == '"' and count == 0) break;
-            if (self.char == '}' or self.char == '{') {
-                is_string = !is_string;
-                if (!is_string) {
-                    count += 1;
-                } else count -= 1;
+    fn plainStringEnd(self: *Lexer) usize {
+        var i = self.position;
+        while (i < self.source.len) : (i += 1) {
+            switch (self.source[i]) {
+                '"', '\n' => return i,
+                '\\' => i += 1,
+                else => {},
             }
-            self.readChar();
         }
+        return self.source.len;
+    }
+
+    // A brace may open an interpolation holding its own quotes, or be plain
+    // text. Assume the former, and fall back when the string can't close.
+    // The budget bounds that backtracking on unterminated input.
+    fn nestedStringEnd(self: *Lexer, start: usize, budget: *usize) ?usize {
+        var i = start;
+        while (i < self.source.len) : (i += 1) {
+            if (budget.* == 0) return null;
+            budget.* -= 1;
+            switch (self.source[i]) {
+                '"' => return i,
+                '\n' => return null,
+                '\\' => i += 1,
+                '{' => if (self.interpolationEnd(i + 1, budget)) |close| {
+                    if (self.nestedStringEnd(close + 1, budget)) |end| return end;
+                },
+                else => {},
+            }
+        }
+        return null;
+    }
+
+    fn interpolationEnd(self: *Lexer, start: usize, budget: *usize) ?usize {
+        var i = start;
+        while (i < self.source.len) : (i += 1) {
+            if (budget.* == 0) return null;
+            budget.* -= 1;
+            switch (self.source[i]) {
+                '}' => return i,
+                '\n' => return null,
+                '{' => i = self.interpolationEnd(i + 1, budget) orelse return null,
+                '"' => i = self.nestedStringEnd(i + 1, budget) orelse return null,
+                else => {},
+            }
+        }
+        return null;
     }
 
     fn readLine(self: *Lexer) void {

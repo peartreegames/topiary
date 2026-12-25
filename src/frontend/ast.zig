@@ -19,6 +19,8 @@ pub const Expression = struct {
     token: Token,
     type: ExpressionValue,
     is_parenthesized: bool = false,
+    is_multiline: bool = false,
+    comments: []const Statement = &.{},
 
     pub var for_index: Expression = .{ .token = undefined, .type = .{ .number = 0 } };
     pub const ExpressionValue = union(enum) {
@@ -73,6 +75,24 @@ pub const Expression = struct {
             else_value: *Expression,
         },
     };
+    pub fn isCallable(self: *const Expression) bool {
+        return !self.is_parenthesized and switch (self.type) {
+            .identifier, .indexer, .call => true,
+            else => false,
+        };
+    }
+
+    pub fn leftmost(self: *const Expression) *const Expression {
+        return switch (self.type) {
+            .binary => |b| b.left.leftmost(),
+            .range => |r| r.left.leftmost(),
+            .call => |c| c.target.leftmost(),
+            .indexer => |i| i.target.leftmost(),
+            .map_pair => |p| p.key.leftmost(),
+            else => self,
+        };
+    }
+
     pub fn print(self: *const Expression, writer: *std.Io.Writer, prefix: []const u8, depth: usize) void {
         writer.print("\n", .{});
         var d: usize = 0;

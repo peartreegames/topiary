@@ -242,18 +242,18 @@ pub const Formatter = struct {
                     try self.write("~ ");
                 }
                 if (c.name) |name| {
-                    try self.write("\"");
                     try self.write(name);
-                    try self.write("\"");
-                } else {
-                    try self.writeExpression(&c.content);
+                    try self.write(" ");
                 }
+                try self.writeExpression(&c.content);
                 for (c.tags) |tag| {
                     try self.write(" #");
                     try self.write(tag.name);
                 }
                 try self.writeIdToken(c.id_token, c.id);
-                if (c.body.len > 0) {
+                if (c.body.len == 0) {
+                    try self.write(" {}");
+                } else {
                     if (isSingleLineBody(c.body) and !self.sourceHasBraces(c.body)) {
                         try self.write(" ");
                         self.suppress_indent = true;
@@ -384,9 +384,10 @@ pub const Formatter = struct {
     fn writeIf(self: *Formatter, condition: *Expression, then_branch: []const Statement, else_branch: ?[]const Statement) Error!void {
         try self.write("if ");
         try self.writeExpression(condition);
-        try self.writeBody(then_branch);
+        const inline_then = isSingleLineBody(then_branch) and !self.sourceHasBraces(then_branch) and
+            !(then_branch[0].type == .expression and continuesExpression(condition, &then_branch[0].type.expression));
+        try self.writeBodyOpts(then_branch, inline_then);
         if (else_branch) |eb| {
-            const inline_then = isSingleLineBody(then_branch) and !self.sourceHasBraces(then_branch);
             if (inline_then) {
                 try self.write("\n");
                 try self.writeIndent();
@@ -402,6 +403,63 @@ pub const Formatter = struct {
                 try self.writeBody(eb);
             }
         }
+    }
+
+    // True when `next` written after `prev` on one line would parse as part of it.
+    fn continuesExpression(prev: *const Expression, next: *const Expression) bool {
+        const first = next.leftmost();
+        if (first.is_parenthesized or next.is_parenthesized) {
+            var last = prev;
+            while (!last.is_parenthesized) last = switch (last.type) {
+                .binary => |b| b.right,
+                .unary => |u| u.value,
+                .range => |r| r.right,
+                .@"if" => |i| i.else_value,
+                else => break,
+            };
+            return last.isCallable();
+        }
+        return first.type == .unary and first.type.unary.operator == .negate;
+    }
+
+    fn writeParenthesized(self: *Formatter, expr: *const Expression) Error!void {
+        var copy = expr.*;
+        copy.is_parenthesized = true;
+        try self.writeExpression(&copy);
+    }
+
+    fn writeItems(self: *Formatter, expr: *const Expression, items: []const Expression) Error!void {
+        const is_instance = expr.type == .instance;
+        if (expr.comments.len == 0 and (!expr.is_multiline or items.len == 0)) {
+            if (is_instance and items.len > 0) try self.write(" ");
+            for (items, 0..) |*item, i| {
+                if (i > 0) try self.write(", ");
+                try self.writeItem(expr, item, i);
+            }
+            if (is_instance and items.len > 0) try self.write(" ");
+            try self.write("}");
+            return;
+        }
+        self.indent += 1;
+        var comments = expr.comments;
+        for (items, 0..) |*item, i| {
+            const start = if (is_instance) expr.type.instance.field_name_tokens[i].start else item.leftmost().token.start;
+            comments = try self.writeTrailingComment(comments, start, i == 0);
+            comments = try self.writeCommentsBefore(comments, start);
+            try self.write("\n");
+            try self.writeIndent();
+            try self.writeItem(expr, item, i);
+            if (i < items.len - 1) try self.write(",");
+        }
+        try self.writeMembersEnd(comments, items.len == 0);
+    }
+
+    fn writeItem(self: *Formatter, expr: *const Expression, item: *const Expression, index: usize) Error!void {
+        if (expr.type == .instance) {
+            try self.write(expr.type.instance.field_names[index]);
+            try self.write(" = ");
+        }
+        try self.writeExpression(item);
     }
 
     fn writeBody(self: *Formatter, body: []const Statement) Error!void {
@@ -520,27 +578,15 @@ pub const Formatter = struct {
             },
             .list => |l| {
                 try self.write("List{");
-                for (l, 0..) |*item, i| {
-                    if (i > 0) try self.write(", ");
-                    try self.writeExpression(item);
-                }
-                try self.write("}");
+                try self.writeItems(expr, l);
             },
             .set => |s| {
                 try self.write("Set{");
-                for (s, 0..) |*item, i| {
-                    if (i > 0) try self.write(", ");
-                    try self.writeExpression(item);
-                }
-                try self.write("}");
+                try self.writeItems(expr, s);
             },
             .map => |m| {
                 try self.write("Map{");
-                for (m, 0..) |*pair, i| {
-                    if (i > 0) try self.write(", ");
-                    try self.writeExpression(pair);
-                }
-                try self.write("}");
+                try self.writeItems(expr, m);
             },
             .map_pair => |p| {
                 try self.writeExpression(p.key);
@@ -551,15 +597,7 @@ pub const Formatter = struct {
                 try self.write("new ");
                 try self.write(inst.name);
                 try self.write("{");
-                for (inst.field_names, inst.fields, 0..) |name, *field, i| {
-                    if (i > 0) try self.write(", ");
-                    try self.write(" ");
-                    try self.write(name);
-                    try self.write(" = ");
-                    try self.writeExpression(field);
-                }
-                if (inst.field_names.len > 0) try self.write(" ");
-                try self.write("}");
+                try self.writeItems(expr, inst.fields);
             },
             .range => |r| {
                 try self.writeExpression(r.left);
@@ -568,9 +606,15 @@ pub const Formatter = struct {
             },
             .@"if" => |i| {
                 try self.write("if ");
-                try self.writeExpression(i.condition);
-                try self.write(" ");
-                try self.writeExpression(i.then_value);
+                if (continuesExpression(i.condition, i.then_value)) {
+                    try self.writeParenthesized(i.condition);
+                    try self.write(" ");
+                    try self.writeParenthesized(i.then_value);
+                } else {
+                    try self.writeExpression(i.condition);
+                    try self.write(" ");
+                    try self.writeExpression(i.then_value);
+                }
                 try self.write(" else ");
                 try self.writeExpression(i.else_value);
             },

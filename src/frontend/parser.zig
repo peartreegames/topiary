@@ -54,7 +54,7 @@ pub const Parser = struct {
     lexer: *Lexer,
     file: *File,
     file_index: usize = 0,
-    depth: usize = 0,
+    group_depth: usize = 0,
     had_error: bool = false,
     pending_comments: std.ArrayList(Statement) = .empty,
 
@@ -156,6 +156,11 @@ pub const Parser = struct {
 
     pub fn next(self: *Parser) void {
         self.current_token = self.peek_token;
+        switch (self.current_token.token_type) {
+            .left_paren, .left_bracket => self.group_depth += 1,
+            .right_paren, .right_bracket => self.group_depth -|= 1,
+            else => {},
+        }
         self.peek_token = self.lexer.next(self.file_index);
         while (self.peek_token.token_type == .comment) {
             if (self.file.source) |source| {
@@ -180,6 +185,7 @@ pub const Parser = struct {
     }
 
     pub fn statement(self: *Parser) Error!Statement {
+        self.group_depth = @intFromBool(self.currentIs(.left_paren));
         return switch (self.current_token.token_type) {
             .include => try self.includeStatement(),
             .class => try self.classDeclaration(),
@@ -397,6 +403,7 @@ pub const Parser = struct {
         }
         while (self.currentIs(.comma)) {
             self.next();
+            if (self.currentIs(.pipe)) break;
             try list.append(self.allocator, try self.consumeIdentifier());
         }
         try self.expectCurrent(.pipe);
@@ -529,6 +536,7 @@ pub const Parser = struct {
         };
 
         while (prec.val() < findPrecedence(self.peek_token.token_type).val()) {
+            if (self.peekStartsExpression(&left)) return left;
             left = switch (self.peek_token.token_type) {
                 .left_paren => try self.callExpression(left),
                 .left_bracket, .dot => try self.indexExpression(left),
@@ -595,6 +603,19 @@ pub const Parser = struct {
         return left;
     }
 
+    // `(` and `-` can either continue an expression or begin the next one.
+    fn peekStartsExpression(self: *Parser, left: *const Expression) bool {
+        const is_new_line = self.group_depth == 0 and self.peek_token.line != self.current_token.line;
+        return switch (self.peek_token.token_type) {
+            .left_paren => is_new_line or !left.isCallable(),
+            .minus => is_new_line and switch (self.file.source.?[self.peek_token.end]) {
+                ' ', '\t', '\r', '\n' => false,
+                else => true,
+            },
+            else => false,
+        };
+    }
+
     /// If no braces are used, parses a single statement into a list.
     fn block(self: *Parser) Error![]const Statement {
         var list = std.ArrayList(Statement).empty;
@@ -620,11 +641,17 @@ pub const Parser = struct {
     // Peeking also collects comments past the current token. Those belong to
     // whatever encloses this block, so they stay pending.
     fn drainCommentsBeforeCurrent(self: *Parser, list: *std.ArrayList(Statement)) !void {
+        try self.drainCommentsAfter(list, 0);
+    }
+
+    fn drainCommentsAfter(self: *Parser, list: *std.ArrayList(Statement), after: usize) !void {
         const pending = self.pending_comments.items;
-        var count: usize = 0;
-        while (count < pending.len and pending[count].token.start < self.current_token.start) count += 1;
-        try list.appendSlice(self.allocator, pending[0..count]);
-        self.pending_comments.replaceRangeAssumeCapacity(0, count, &.{});
+        var start: usize = 0;
+        while (start < pending.len and pending[start].token.start < after) start += 1;
+        var end = start;
+        while (end < pending.len and pending[end].token.start < self.current_token.start) end += 1;
+        try list.appendSlice(self.allocator, pending[start..end]);
+        self.pending_comments.replaceRangeAssumeCapacity(start, end - start, &.{});
     }
 
     fn instanceExpression(self: *Parser) Error!Expression {
@@ -633,8 +660,12 @@ pub const Parser = struct {
         const name_token = self.current_token;
         const name = try self.consumeIdentifier();
         try self.expectCurrent(.left_brace);
+        const brace = self.current_token;
         self.next();
+        const is_multiline = self.current_token.line != brace.line;
 
+        var comments = std.ArrayList(Statement).empty;
+        errdefer comments.deinit(self.allocator);
         var field_names = std.ArrayList([]const u8).empty;
         var field_name_tokens = std.ArrayList(Token).empty;
         var fields = std.ArrayList(Expression).empty;
@@ -642,6 +673,7 @@ pub const Parser = struct {
         errdefer field_name_tokens.deinit(self.allocator);
         errdefer fields.deinit(self.allocator);
         while (!self.currentIs(.right_brace)) {
+            try self.drainCommentsAfter(&comments, brace.start);
             const field_name_token = self.current_token;
             try field_names.append(self.allocator, try self.consumeIdentifier());
             try field_name_tokens.append(self.allocator, field_name_token);
@@ -654,10 +686,13 @@ pub const Parser = struct {
             if (self.currentIs(.comma)) self.next();
         }
         try self.expectCurrent(.right_brace);
+        try self.drainCommentsAfter(&comments, brace.start);
         if (field_names.items.len != fields.items.len) return self.fail("Missing field assignment value", self.current_token, .{});
 
         return .{
             .token = start,
+            .is_multiline = is_multiline,
+            .comments = try comments.toOwnedSlice(self.allocator),
             .type = .{
                 .instance = .{
                     .name = name,
@@ -757,30 +792,27 @@ pub const Parser = struct {
     fn listExpression(self: *Parser) Error!Expression {
         const start_token = self.current_token;
         try self.expectPeek(.left_brace);
+        const brace = self.current_token;
         var list = std.ArrayList(Expression).empty;
         errdefer list.deinit(self.allocator);
+        var comments = std.ArrayList(Statement).empty;
+        errdefer comments.deinit(self.allocator);
         self.next();
-        if (self.currentIs(.right_brace)) {
-            return .{
-                .token = start_token,
-                .type = .{
-                    .list = try list.toOwnedSlice(self.allocator),
-                },
-            };
-        }
-        try list.append(self.allocator, try self.expression(.lowest));
-        while (self.peekIs(.comma)) {
-            self.next();
-            self.next();
+        const is_multiline = self.current_token.line != brace.line;
+        while (!self.currentIs(.right_brace)) {
+            if (self.currentIs(.eof))
+                return self.fail("Unterminated list literal", start_token, .{});
+            try self.drainCommentsAfter(&comments, brace.start);
             try list.append(self.allocator, try self.expression(.lowest));
+            self.next();
+            if (self.currentIs(.comma)) self.next() else try self.expectCurrent(.right_brace);
         }
-        self.next();
-        try self.expectCurrent(.right_brace);
+        try self.drainCommentsAfter(&comments, brace.start);
         return .{
             .token = start_token,
-            .type = .{
-                .list = try list.toOwnedSlice(self.allocator),
-            },
+            .is_multiline = is_multiline,
+            .comments = try comments.toOwnedSlice(self.allocator),
+            .type = .{ .list = try list.toOwnedSlice(self.allocator) },
         };
     }
 
@@ -806,12 +838,17 @@ pub const Parser = struct {
     fn mapExpression(self: *Parser) Error!Expression {
         const start_token = self.current_token;
         try self.expectPeek(.left_brace);
+        const brace = self.current_token;
         var list = std.ArrayList(Expression).empty;
         errdefer list.deinit(self.allocator);
+        var comments = std.ArrayList(Statement).empty;
+        errdefer comments.deinit(self.allocator);
         self.next();
+        const is_multiline = self.current_token.line != brace.line;
         while (!self.currentIs(.right_brace)) {
             if (self.currentIs(.eof))
                 return self.fail("Unterminated map literal", start_token, .{});
+            try self.drainCommentsAfter(&comments, brace.start);
             const item = try self.mapPairSetKey();
             if (item.type != .map_pair)
                 return self.fail("Map entries must use 'key: value' syntax", item.token, .{});
@@ -819,18 +856,29 @@ pub const Parser = struct {
             self.next();
             if (self.currentIs(.comma)) self.next();
         }
-        return .{ .token = start_token, .type = .{ .map = try list.toOwnedSlice(self.allocator) } };
+        try self.drainCommentsAfter(&comments, brace.start);
+        return .{
+            .token = start_token,
+            .is_multiline = is_multiline,
+            .comments = try comments.toOwnedSlice(self.allocator),
+            .type = .{ .map = try list.toOwnedSlice(self.allocator) },
+        };
     }
 
     fn setExpression(self: *Parser) Error!Expression {
         const start_token = self.current_token;
         try self.expectPeek(.left_brace);
+        const brace = self.current_token;
         var list = std.ArrayList(Expression).empty;
         errdefer list.deinit(self.allocator);
+        var comments = std.ArrayList(Statement).empty;
+        errdefer comments.deinit(self.allocator);
         self.next();
+        const is_multiline = self.current_token.line != brace.line;
         while (!self.currentIs(.right_brace)) {
             if (self.currentIs(.eof))
                 return self.fail("Unterminated set literal", start_token, .{});
+            try self.drainCommentsAfter(&comments, brace.start);
             const item = try self.mapPairSetKey();
             if (item.type == .map_pair)
                 return self.fail("Set items cannot use 'key: value' syntax", item.token, .{});
@@ -838,7 +886,13 @@ pub const Parser = struct {
             self.next();
             if (self.currentIs(.comma)) self.next();
         }
-        return .{ .token = start_token, .type = .{ .set = try list.toOwnedSlice(self.allocator) } };
+        try self.drainCommentsAfter(&comments, brace.start);
+        return .{
+            .token = start_token,
+            .is_multiline = is_multiline,
+            .comments = try comments.toOwnedSlice(self.allocator),
+            .type = .{ .set = try list.toOwnedSlice(self.allocator) },
+        };
     }
 
     fn ifExpression(self: *Parser) Error!Expression {
@@ -1012,7 +1066,24 @@ pub const Parser = struct {
             id_token = self.current_token;
             break :blk UUID.fromString(self.file.source.?[self.current_token.start + 1 .. self.current_token.end]);
         } else UUID.new();
-        self.next();
+        const has_body = switch (self.peek_token.token_type) {
+            .tilde, .right_brace, .@"else", .comma, .eof => false,
+            else => true,
+        };
+        if (has_body) {
+            self.next();
+        } else {
+            // Recorded without failing, so the choices after it still parse.
+            self.had_error = true;
+            try self.file.module.errors.addSpan(
+                self.file.path,
+                "Choice is missing a body. Use '{{}}' for an empty one",
+                start,
+                self.current_token,
+                .err,
+                .{},
+            );
+        }
         return .{
             .token = start,
             .type = .{
@@ -1022,7 +1093,7 @@ pub const Parser = struct {
                     .name = name,
                     .content = text,
                     .is_unique = is_unique,
-                    .body = try self.block(),
+                    .body = if (has_body) try self.block() else &.{},
                     .tags = tags,
                 },
             },
@@ -1089,6 +1160,7 @@ pub const Parser = struct {
 
         while (self.peekIs(.comma)) {
             self.next();
+            if (self.peekIs(.right_paren)) break;
             self.next();
             try list.append(self.allocator, try self.expression(.lowest));
         }
@@ -1161,7 +1233,7 @@ pub const Parser = struct {
         self.next();
         const iterator = try self.expression(.lowest);
         switch (iterator.type) {
-            .range, .identifier => {},
+            .range, .identifier, .indexer, .call, .list, .set, .map, .@"if" => {},
             else => return self.fail("Expected list, set, map, or range in for loop, found '{s}'", iterator.token, .{Token.toDisplay(iterator.token.token_type)}),
         }
 

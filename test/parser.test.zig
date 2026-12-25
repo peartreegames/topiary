@@ -223,6 +223,19 @@ test "Error recovery: assignment to non-lvalue reports error" {
     try testing.expectEqualStrings("y", tree.root[1].type.variable.name);
 }
 
+test "Error: choice without a body" {
+    inline for (.{
+        "=== S { fork { ~ \"a\"\n ~ \"b\" {} } }",
+        "=== S { fork { ~ NAME \"a\" #tag } }",
+        "=== S { fork { if true ~ \"a\" else ~ \"b\" {} } }",
+    }) |source| {
+        const mod = try expectParseError(source);
+        defer mod.deinit();
+        try testing.expectEqual(1, mod.errors.list.items.len);
+        try testing.expect(std.mem.indexOf(u8, mod.errors.list.items[0].fmt, "Choice is missing a body. Use '{}'") != null);
+    }
+}
+
 test "Parse Include" {
     const input =
         \\ include "./globals.topi"

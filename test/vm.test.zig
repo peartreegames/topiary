@@ -2751,3 +2751,106 @@ test "typeOf builtin: function" {
     const r_idx = try vm.getGlobalsIndex("r");
     try testing.expectEqualStrings("function", vm.globals[r_idx].const_string);
 }
+
+fn expectOutputFrom(path: []const u8, input: []const u8, comptime expected: []const []const u8) !void {
+    var mod = try Module.initEmpty(allocator, std.testing.io);
+    defer mod.deinit();
+    var vm = try initTestVm(input, mod, false);
+    defer vm.deinit();
+    const test_runner: *TestRunner = @fieldParentPtr("runner", vm.runner);
+    defer test_runner.deinit();
+    defer vm.bytecode.free(testing.allocator);
+    try vm.start(path);
+    while (vm.can_continue) {
+        vm.run() catch |err| {
+            printErr(&vm);
+            return err;
+        };
+    }
+    try test_runner.expectOutput(expected);
+}
+
+test "Runtime Top-level Control Flow Runs Before Targeted Bough" {
+    try expectOutputFrom("TARGET",
+        \\fn sum |n| {
+        \\    var t = 0
+        \\    for 1..n |i| { t += i }
+        \\    return t
+        \\}
+        \\var a = 2
+        \\if a > 1 { a = 3 } else { a = 4 }
+        \\var b = if a > 1 5 else 6
+        \\var c = 0
+        \\for 1..3 |i| { c += i }
+        \\while c < 10 { c += 1 }
+        \\switch a { 3: a = 7, else: a = 8 }
+        \\var d = sum(3)
+        \\=== FIRST { :: "first" }
+        \\=== TARGET { :: "{a} {b} {c} {d}" }
+    , &.{"7 5 10 6"});
+}
+
+test "Runtime Control Flow Before Nested Target" {
+    try expectOutputFrom("A.B",
+        \\var n = 0
+        \\=== A {
+        \\    if true { n += 1 } else { n += 10 }
+        \\    for 1..3 |i| { n += i }
+        \\    === B { :: "{n}" }
+        \\}
+    , &.{"7"});
+}
+
+test "Runtime For Over Any Iterable Expression" {
+    try expectOutputFrom("S",
+        \\class K { items = List{1, 2,}, fn get || return self.items }
+        \\fn make || return List{3, 4}
+        \\=== S {
+        \\    var k = new K{}
+        \\    var n = ""
+        \\    for k.items |i| { n = "{n}{i}" }
+        \\    for make() |i| { n = "{n}{i}" }
+        \\    for k.get() |i| { n = "{n}{i}" }
+        \\    for List{5, 6} |i| { n = "{n}{i}" }
+        \\    :: "{n}"
+        \\}
+    , &.{"12341256"});
+}
+
+test "Runtime Braces In Strings Inside Interpolation" {
+    try expectOutputFrom("S",
+        \\fn f |s,| return s
+        \\=== S { :: "{f("{",)} {f("}")} {f("a}b")} {f("{f("x")}")} end" }
+    , &.{"{ } a}b {f(\"x\")} end"});
+}
+
+test "Runtime Line Breaks Separate Expressions" {
+    try expectOutputFrom("S",
+        \\fn g |x| return x
+        \\=== S {
+        \\    var b = 3
+        \\    b = 4
+        \\    (g(1))
+        \\    var c = b
+        \\    -1
+        \\    var d = b
+        \\        - 1
+        \\    var e = (b
+        \\        -1)
+        \\    var h = if b > 1 (3) else 4
+        \\    :: "{b} {c} {d} {e} {h}"
+        \\}
+    , &.{"4 4 3 3 3"});
+}
+
+test "Runtime Divert To Fork In Another Bough Runs It Once" {
+    try expectOutputFrom("B",
+        \\=== A {
+        \\    fork TOPICS {
+        \\        ~ ONE "one" { :: "one {A.TOPICS}" }
+        \\        ~ TWO "two" { :: "two {A.TOPICS}" }
+        \\    }
+        \\}
+        \\=== B { => A.TOPICS }
+    , &.{"one 1"});
+}

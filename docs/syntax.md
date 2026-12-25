@@ -73,6 +73,8 @@ For that we use the keyword `fork` with each choice prong denoted with a tilde `
 }
 ```
 
+Every choice needs a body. Use `{}` for a choice that does nothing.
+
 Forks can be named for looping interactions.
 
 ```topi
@@ -323,7 +325,7 @@ while intensity > 0 {
 #### For
 
 `for [ITERATOR] | [ITEM] | { }`
-For loops can be a range (inclusive), or a collection.
+For loops can be a range (inclusive), or any expression that gives a collection, like `player.items` or `getItems()`.
 
 ```topi
 
@@ -379,7 +381,7 @@ switch found_item {
 switch suspicion { 
     0..10: print("Hardly a suspect."), 
     11..50: print("Keep an eye on them."), 
-    51..90: print("Focus our efforts on them.") 
+    51..90: print("Focus our efforts on them."), 
     91..100: print("Arrest them at once!") 
 }
 

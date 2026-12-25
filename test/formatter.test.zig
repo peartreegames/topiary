@@ -810,3 +810,162 @@ test "format: comments inside switch keep their place" {
     defer allocator.free(result);
     try testing.expectEqualStrings(source, result);
 }
+
+test "format: named and empty choices" {
+    const source =
+        \\=== S {
+        \\    fork {
+        \\        ~ FIRST "Go first" #tag :: "a"
+        \\        ~* SECOND "Go {1 + 1}" {
+        \\            :: "b"
+        \\        }
+        \\        ~ "Nothing" {}
+        \\    }
+        \\}
+        \\
+    ;
+    const expected =
+        \\=== S {
+        \\    fork {
+        \\        ~ FIRST "Go first" #tag :: "a"
+        \\        ~* SECOND "Go {1 + 1}" {
+        \\            :: "b"
+        \\        }
+        \\        ~ "Nothing" {}
+        \\    }
+        \\}
+        \\
+    ;
+    const result = try formatSource(source);
+    defer allocator.free(result);
+    try testing.expectEqualStrings(expected, result);
+    const again = try formatSource(result);
+    defer allocator.free(again);
+    try testing.expectEqualStrings(expected, again);
+}
+
+test "format: multi-line collections stay multi-line" {
+    const source =
+        \\var l = List{
+        \\    // first
+        \\    1, // one
+        \\    a + b,
+        \\    // last
+        \\    Map{ "k": 2 }, // two
+        \\    // end
+        \\}
+        \\var m = Map{
+        \\    "a": Set{1,
+        \\    2},
+        \\    "b": 2 }
+        \\var k = new K{
+        \\    // about a
+        \\    a = 1, b = 2,
+        \\}
+        \\var e = List{ // empty
+        \\}
+        \\var n = List{
+        \\}
+        \\
+    ;
+    const expected =
+        \\var l = List{
+        \\    // first
+        \\    1, // one
+        \\    a + b,
+        \\    // last
+        \\    Map{"k": 2} // two
+        \\    // end
+        \\}
+        \\var m = Map{
+        \\    "a": Set{1, 2},
+        \\    "b": 2
+        \\}
+        \\var k = new K{
+        \\    // about a
+        \\    a = 1,
+        \\    b = 2
+        \\}
+        \\var e = List{
+        \\    // empty
+        \\}
+        \\var n = List{}
+        \\
+    ;
+    const result = try formatSource(source);
+    defer allocator.free(result);
+    try testing.expectEqualStrings(expected, result);
+    const again = try formatSource(result);
+    defer allocator.free(again);
+    try testing.expectEqualStrings(expected, again);
+}
+
+test "format: single-line collections stay on one line" {
+    const source =
+        \\var l = List{1, 2, }
+        \\var s = Set{1, 2,}
+        \\var m = Map{"a": 1, "b": 2}
+        \\var k = new K{a = 1,b = 2}
+        \\var e = new K{}
+        \\
+    ;
+    const expected =
+        \\var l = List{1, 2}
+        \\var s = Set{1, 2}
+        \\var m = Map{"a": 1, "b": 2}
+        \\var k = new K{ a = 1, b = 2 }
+        \\var e = new K{}
+        \\
+    ;
+    const result = try formatSource(source);
+    defer allocator.free(result);
+    try testing.expectEqualStrings(expected, result);
+    const again = try formatSource(result);
+    defer allocator.free(again);
+    try testing.expectEqualStrings(expected, again);
+}
+
+test "format: expressions that cannot share a line stay apart" {
+    const source =
+        \\=== S {
+        \\    b = 3
+        \\    (g(4))
+        \\    -1
+        \\    if ready
+        \\        (g(4))
+        \\    if ready
+        \\        -b
+        \\    if a > 1 (g(4))
+        \\    var c = if ready
+        \\        (3) else 4
+        \\    var d = if ready
+        \\        -3 else 4
+        \\    var e = if a > 1 (3) else 4
+        \\}
+        \\
+    ;
+    const expected =
+        \\=== S {
+        \\    b = 3
+        \\    (g(4))
+        \\    -1
+        \\    if ready {
+        \\        (g(4))
+        \\    }
+        \\    if ready {
+        \\        -b
+        \\    }
+        \\    if a > 1 (g(4))
+        \\    var c = if (ready) (3) else 4
+        \\    var d = if (ready) (-3) else 4
+        \\    var e = if a > 1 (3) else 4
+        \\}
+        \\
+    ;
+    const result = try formatSource(source);
+    defer allocator.free(result);
+    try testing.expectEqualStrings(expected, result);
+    const again = try formatSource(result);
+    defer allocator.free(again);
+    try testing.expectEqualStrings(expected, again);
+}
