@@ -431,6 +431,7 @@ pub const Formatter = struct {
     }
 
     fn writeExpression(self: *Formatter, expr: *const Expression) Error!void {
+        if (expr.is_parenthesized) try self.write("(");
         switch (expr.type) {
             .binary => |b| {
                 try self.writeExpression(b.left);
@@ -540,6 +541,7 @@ pub const Formatter = struct {
                 try self.write("extern");
             },
         }
+        if (expr.is_parenthesized) try self.write(")");
     }
 
     fn writeIndent(self: *Formatter) Error!void {

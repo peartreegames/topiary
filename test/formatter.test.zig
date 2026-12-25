@@ -731,3 +731,19 @@ test "format: multi-statement switch prong keeps braces" {
     defer allocator.free(again);
     try testing.expectEqualStrings(expected, again);
 }
+
+test "format: parentheses are preserved" {
+    const source =
+        \\var a = (1 + 2) * 3
+        \\var b = 10 - (4 - 3)
+        \\var c = !(x and (y or z))
+        \\var d = -(a + b)
+        \\var e = (if x a else b) + 1
+        \\var f = (a + b).size
+        \\var g = fun((a + b) * 2, List{(1 + 2) * 3})
+        \\
+    ;
+    const result = try formatSource(source);
+    defer allocator.free(result);
+    try testing.expectEqualStrings(source, result);
+}

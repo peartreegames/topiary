@@ -18,6 +18,7 @@ pub const Tree = struct {
 pub const Expression = struct {
     token: Token,
     type: ExpressionValue,
+    is_parenthesized: bool = false,
 
     pub var for_index: Expression = .{ .token = undefined, .type = .{ .number = 0 } };
     pub const ExpressionValue = union(enum) {

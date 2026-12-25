@@ -501,8 +501,9 @@ pub const Parser = struct {
             .@"if" => try self.ifExpression(),
             .left_paren => blk: {
                 self.next();
-                const exp = try self.expression(.lowest);
+                var exp = try self.expression(.lowest);
                 try self.expectPeek(.right_paren);
+                exp.is_parenthesized = true;
                 break :blk exp;
             },
             .list => try self.listExpression(),
