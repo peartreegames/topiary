@@ -78,7 +78,7 @@ pub const Formatter = struct {
     fn writeSeparator(self: *Formatter, prev: *const Statement, stmt: *const Statement) Error!void {
         if (stmt.type == .comment and prev.type != .comment) {
             // Matching the last written char rules out comments the parser
-            // moved out of an enum, class or switch.
+            // moved out of a multi-line expression.
             if (self.charBeforeOnLine(stmt.token.start)) |char| {
                 if (char == self.buf.getLast()) {
                     try self.write(" ");
@@ -88,6 +88,34 @@ pub const Formatter = struct {
             }
         }
         try self.write("\n");
+    }
+
+    fn writeTrailingComment(self: *Formatter, comments: []const Statement, before: usize, is_first_member: bool) Error![]const Statement {
+        if (is_first_member or comments.len == 0) return comments;
+        const start = comments[0].token.start;
+        if (start >= before or self.charBeforeOnLine(start) == null) return comments;
+        try self.write(" ");
+        self.suppress_indent = true;
+        try self.writeStatement(&comments[0]);
+        return comments[1..];
+    }
+
+    fn writeCommentsBefore(self: *Formatter, comments: []const Statement, before: usize) Error![]const Statement {
+        for (comments, 0..) |*comment, i| {
+            if (comment.token.start >= before) return comments[i..];
+            try self.write("\n");
+            try self.writeStatement(comment);
+        }
+        return &.{};
+    }
+
+    fn writeMembersEnd(self: *Formatter, comments: []const Statement, is_empty: bool) Error!void {
+        const end = self.source.len;
+        _ = try self.writeCommentsBefore(try self.writeTrailingComment(comments, end, is_empty), end);
+        self.indent -= 1;
+        try self.write("\n");
+        try self.writeIndent();
+        try self.write("}");
     }
 
     fn charBeforeOnLine(self: *Formatter, start: usize) ?u8 {
@@ -130,44 +158,52 @@ pub const Formatter = struct {
                 try self.writeIndent();
                 try self.write("class ");
                 try self.write(c.name);
-                try self.write(" {\n");
+                try self.write(" {");
                 self.indent += 1;
-                for (c.field_names, c.fields, 0..) |name, *field, i| {
-                    try self.writeIndent();
-                    try self.write(name);
-                    try self.write(" = ");
-                    try self.writeExpression(field);
-                    try self.write(",");
-                    if (i < c.field_names.len - 1 or c.methods.len > 0) try self.write("\n");
-                }
-                if (c.methods.len > 0 and c.field_names.len > 0) {
+                var comments = c.comments;
+                var field: usize = 0;
+                var method: usize = 0;
+                var after_method = false;
+                while (field < c.fields.len or method < c.methods.len) {
+                    const is_first = field + method == 0;
+                    const is_method = field == c.fields.len or
+                        (method < c.methods.len and c.methods[method].token.start < c.field_name_tokens[field].start);
+                    const start = if (is_method) c.methods[method].token.start else c.field_name_tokens[field].start;
+                    comments = try self.writeTrailingComment(comments, start, is_first);
+                    if (!is_first and (is_method or after_method)) try self.write("\n");
+                    comments = try self.writeCommentsBefore(comments, start);
                     try self.write("\n");
+                    if (is_method) {
+                        try self.writeStatement(&c.methods[method]);
+                        method += 1;
+                    } else {
+                        try self.writeIndent();
+                        try self.write(c.field_names[field]);
+                        try self.write(" = ");
+                        try self.writeExpression(&c.fields[field]);
+                        try self.write(",");
+                        field += 1;
+                    }
+                    after_method = is_method;
                 }
-                for (c.methods, 0..) |*method, i| {
-                    try self.write("\n");
-                    try self.writeStatement(method);
-                    if (i < c.methods.len - 1) try self.write("\n");
-                }
-                try self.write("\n");
-                self.indent -= 1;
-                try self.writeIndent();
-                try self.write("}");
+                try self.writeMembersEnd(comments, field + method == 0);
             },
             .@"enum" => |e| {
                 try self.writeIndent();
                 try self.write(if (e.is_seq) "enumseq " else "enum ");
                 try self.write(e.name);
-                try self.write(" {\n");
+                try self.write(" {");
                 self.indent += 1;
-                for (e.values, 0..) |v, i| {
+                var comments = e.comments;
+                for (e.values, e.value_tokens, 0..) |v, token, i| {
+                    comments = try self.writeTrailingComment(comments, token.start, i == 0);
+                    comments = try self.writeCommentsBefore(comments, token.start);
+                    try self.write("\n");
                     try self.writeIndent();
                     try self.write(v);
                     if (i < e.values.len - 1) try self.write(",");
-                    try self.write("\n");
                 }
-                self.indent -= 1;
-                try self.writeIndent();
-                try self.write("}");
+                try self.writeMembersEnd(comments, e.values.len == 0);
             },
             .bough => |b| {
                 try self.writeIndent();
@@ -273,16 +309,17 @@ pub const Formatter = struct {
                 try self.writeIndent();
                 try self.write("switch ");
                 try self.writeExpression(&s.capture);
-                try self.write(" {\n");
+                try self.write(" {");
                 self.indent += 1;
+                var comments = s.comments;
                 for (s.prongs, 0..) |*prong, i| {
+                    comments = try self.writeTrailingComment(comments, prong.token.start, i == 0);
+                    comments = try self.writeCommentsBefore(comments, prong.token.start);
+                    try self.write("\n");
                     try self.writeStatement(prong);
                     if (i < s.prongs.len - 1) try self.write(",");
-                    try self.write("\n");
                 }
-                self.indent -= 1;
-                try self.writeIndent();
-                try self.write("}");
+                try self.writeMembersEnd(comments, s.prongs.len == 0);
             },
             .switch_prong => |p| {
                 try self.writeIndent();

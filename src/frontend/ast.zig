@@ -188,6 +188,8 @@ pub const Statement = struct {
             name_token: Token,
             is_seq: bool,
             values: [][]const u8,
+            value_tokens: []const Token,
+            comments: []const Statement,
         },
         expression: Expression,
         @"for": struct {
@@ -239,6 +241,7 @@ pub const Statement = struct {
             field_name_tokens: []Token,
             fields: []const Expression,
             methods: []const Statement,
+            comments: []const Statement,
         },
         variable: struct {
             name: []const u8,
@@ -256,6 +259,7 @@ pub const Statement = struct {
         @"switch": struct {
             capture: Expression,
             prongs: []const Statement,
+            comments: []const Statement,
         },
         switch_prong: struct {
             values: ?[]Expression,

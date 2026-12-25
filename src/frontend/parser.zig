@@ -269,14 +269,17 @@ pub const Parser = struct {
         var name_tokens = std.ArrayList(Token).empty;
         var fields = std.ArrayList(Expression).empty;
         var methods = std.ArrayList(Statement).empty;
+        var comments = std.ArrayList(Statement).empty;
         errdefer {
             names.deinit(self.allocator);
             name_tokens.deinit(self.allocator);
             fields.deinit(self.allocator);
             methods.deinit(self.allocator);
+            comments.deinit(self.allocator);
         }
 
         while (!self.currentIs(.right_brace)) {
+            try self.drainCommentsBeforeCurrent(&comments);
             if (self.currentIs(.@"fn")) {
                 var method = try self.functionDeclaration();
                 method.type.function.is_method = true;
@@ -298,6 +301,7 @@ pub const Parser = struct {
         }
 
         try self.expectCurrent(.right_brace);
+        try self.drainCommentsBeforeCurrent(&comments);
         if (names.items.len != fields.items.len) return self.fail("Missing field assignment value", self.current_token, .{});
         return .{
             .token = start,
@@ -309,6 +313,7 @@ pub const Parser = struct {
                     .field_name_tokens = try name_tokens.toOwnedSlice(self.allocator),
                     .fields = try fields.toOwnedSlice(self.allocator),
                     .methods = try methods.toOwnedSlice(self.allocator),
+                    .comments = try comments.toOwnedSlice(self.allocator),
                 },
             },
         };
@@ -324,10 +329,17 @@ pub const Parser = struct {
         self.next();
         var values = std.ArrayList([]const u8).empty;
         errdefer values.deinit(self.allocator);
+        var value_tokens = std.ArrayList(Token).empty;
+        errdefer value_tokens.deinit(self.allocator);
+        var comments = std.ArrayList(Statement).empty;
+        errdefer comments.deinit(self.allocator);
         while (!self.currentIs(.right_brace)) {
+            try self.drainCommentsBeforeCurrent(&comments);
+            try value_tokens.append(self.allocator, self.current_token);
             try values.append(self.allocator, try self.consumeIdentifier());
             if (self.currentIs(.comma)) self.next();
         }
+        try self.drainCommentsBeforeCurrent(&comments);
         return .{
             .token = start,
             .type = .{
@@ -336,6 +348,8 @@ pub const Parser = struct {
                     .name = name,
                     .name_token = name_token,
                     .values = try values.toOwnedSlice(self.allocator),
+                    .value_tokens = try value_tokens.toOwnedSlice(self.allocator),
+                    .comments = try comments.toOwnedSlice(self.allocator),
                 },
             },
         };
@@ -1193,18 +1207,23 @@ pub const Parser = struct {
         try self.expectPeek(.left_brace);
         var prongs = std.ArrayList(Statement).empty;
         errdefer prongs.deinit(self.allocator);
+        var comments = std.ArrayList(Statement).empty;
+        errdefer comments.deinit(self.allocator);
 
         self.next();
+        try self.drainCommentsBeforeCurrent(&comments);
         try prongs.append(self.allocator, try self.switchProng());
 
         while (self.peekIs(.comma)) {
             self.next();
             if (self.peekIs(.right_brace)) break;
             self.next();
+            try self.drainCommentsBeforeCurrent(&comments);
             try prongs.append(self.allocator, try self.switchProng());
         }
 
         try self.expectPeek(.right_brace);
+        try self.drainCommentsBeforeCurrent(&comments);
 
         return .{
             .token = start_token,
@@ -1212,6 +1231,7 @@ pub const Parser = struct {
                 .@"switch" = .{
                     .capture = capture,
                     .prongs = try prongs.toOwnedSlice(self.allocator),
+                    .comments = try comments.toOwnedSlice(self.allocator),
                 },
             },
         };

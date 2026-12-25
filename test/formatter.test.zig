@@ -711,8 +711,8 @@ test "format: multi-statement switch prong keeps braces" {
     const expected =
         \\=== S {
         \\    switch 1 {
+        \\        // one
         \\        1: {
-        \\            // one
         \\            :: "a"
         \\            :: "b"
         \\        },
@@ -741,6 +741,69 @@ test "format: parentheses are preserved" {
         \\var e = (if x a else b) + 1
         \\var f = (a + b).size
         \\var g = fun((a + b) * 2, List{(1 + 2) * 3})
+        \\
+    ;
+    const result = try formatSource(source);
+    defer allocator.free(result);
+    try testing.expectEqualStrings(source, result);
+}
+
+test "format: comments inside enum keep their place" {
+    const source =
+        \\// about Lesson
+        \\enum Lesson {
+        \\    // first
+        \\    Flank, // flank
+        \\    // second
+        \\    Focus // focus
+        \\    // end
+        \\}
+        \\
+    ;
+    const result = try formatSource(source);
+    defer allocator.free(result);
+    try testing.expectEqualStrings(source, result);
+}
+
+test "format: comments inside class keep their place" {
+    const source =
+        \\class K {
+        \\    // about a
+        \\    a = 1, // one
+        \\    b = 2, // two
+        \\
+        \\    // about f
+        \\    fn f || return 1 // f
+        \\
+        \\    fn g || {
+        \\        // in g
+        \\        return 2
+        \\    }
+        \\    // end
+        \\}
+        \\
+    ;
+    const result = try formatSource(source);
+    defer allocator.free(result);
+    try testing.expectEqualStrings(source, result);
+}
+
+test "format: comments inside switch keep their place" {
+    const source =
+        \\=== S {
+        \\    switch 1 {
+        \\        // one
+        \\        1: {
+        \\            // in one
+        \\            :: "a"
+        \\            :: "b"
+        \\        }, // after one
+        \\        // two
+        \\        2: :: "c", // c
+        \\        else: fin // done
+        \\        // end
+        \\    }
+        \\}
         \\
     ;
     const result = try formatSource(source);
