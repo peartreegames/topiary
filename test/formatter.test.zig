@@ -567,3 +567,167 @@ test "format: no stamp by default" {
     defer allocator.free(result);
     try testing.expectEqual(@as(usize, 0), countUuids(result));
 }
+
+test "format: comments after an unbraced fn stay with the next declaration" {
+    const source =
+        \\fn say |str| return "{str}"
+        \\
+        \\// first line
+        \\// second line
+        \\enum Lesson {
+        \\    Flank,
+        \\    Focus
+        \\}
+        \\
+    ;
+    const expected =
+        \\fn say |str| return "{str}"
+        \\
+        \\// first line
+        \\// second line
+        \\enum Lesson {
+        \\    Flank,
+        \\    Focus
+        \\}
+        \\
+    ;
+    const result = try formatSource(source);
+    defer allocator.free(result);
+    try testing.expectEqualStrings(expected, result);
+    const again = try formatSource(result);
+    defer allocator.free(again);
+    try testing.expectEqualStrings(expected, again);
+}
+
+test "format: comments after a braced body stay outside it" {
+    const source =
+        \\=== A {
+        \\    :: "a"
+        \\}
+        \\
+        \\// about B
+        \\=== B {
+        \\    :: "b"
+        \\}
+        \\
+    ;
+    const expected =
+        \\=== A {
+        \\    :: "a"
+        \\}
+        \\
+        \\// about B
+        \\=== B {
+        \\    :: "b"
+        \\}
+        \\
+    ;
+    const result = try formatSource(source);
+    defer allocator.free(result);
+    try testing.expectEqualStrings(expected, result);
+    const again = try formatSource(result);
+    defer allocator.free(again);
+    try testing.expectEqualStrings(expected, again);
+}
+
+test "format: trailing and own-line comments keep their place" {
+    const source =
+        \\fn f |x| return x // about f
+        \\
+        \\=== S {
+        \\    if true break // stop
+        \\    // before hi
+        \\    :: "hi" // greeting
+        \\    fin
+        \\    // after fin
+        \\}
+        \\
+    ;
+    const expected =
+        \\fn f |x| return x // about f
+        \\
+        \\=== S {
+        \\    if true break // stop
+        \\    // before hi
+        \\    :: "hi" // greeting
+        \\    fin
+        \\    // after fin
+        \\}
+        \\
+    ;
+    const result = try formatSource(source);
+    defer allocator.free(result);
+    try testing.expectEqualStrings(expected, result);
+    const again = try formatSource(result);
+    defer allocator.free(again);
+    try testing.expectEqualStrings(expected, again);
+}
+
+test "format: comments around else keep the chain" {
+    const source =
+        \\=== S {
+        \\    if true :: "a" // about a
+        \\    // about b
+        \\    else if false :: "b"
+        \\    // about c
+        \\    else :: "c"
+        \\}
+    ;
+    const expected =
+        \\=== S {
+        \\    if true {
+        \\        :: "a" // about a
+        \\    } else if false {
+        \\        // about b
+        \\        :: "b"
+        \\    } else {
+        \\        // about c
+        \\        :: "c"
+        \\    }
+        \\}
+        \\
+    ;
+    const result = try formatSource(source);
+    defer allocator.free(result);
+    try testing.expectEqualStrings(expected, result);
+    const again = try formatSource(result);
+    defer allocator.free(again);
+    try testing.expectEqualStrings(expected, again);
+}
+
+test "format: multi-statement switch prong keeps braces" {
+    const source =
+        \\=== S {
+        \\    switch 1 {
+        \\        // one
+        \\        1: { :: "a"
+        \\        :: "b" },
+        \\        2: :: "c",
+        \\        3: {},
+        \\        else: fin
+        \\    }
+        \\}
+    ;
+    const expected =
+        \\=== S {
+        \\    switch 1 {
+        \\        1: {
+        \\            // one
+        \\            :: "a"
+        \\            :: "b"
+        \\        },
+        \\        2: :: "c",
+        \\        3: {
+        \\        },
+        \\        else: fin
+        \\    }
+        \\}
+        \\
+    ;
+    const result = try formatSource(source);
+    defer allocator.free(result);
+    try testing.expectEqualStrings(expected, result);
+    const again = try formatSource(result);
+    defer allocator.free(again);
+    try testing.expectEqualStrings(expected, again);
+}

@@ -32,13 +32,13 @@ pub const Formatter = struct {
 
         for (tree.root, 0..) |*stmt, i| {
             if (i > 0) {
-                if (isTopLevelDecl(stmt) or isTopLevelDecl(&tree.root[i - 1])) {
-                    try self.write("\n");
-                }
+                const prev = &tree.root[i - 1];
+                try self.writeSeparator(prev, stmt);
+                if (self.needsBlankLine(prev, stmt)) try self.write("\n");
             }
             try self.writeStatement(stmt);
-            try self.write("\n");
         }
+        if (tree.root.len > 0) try self.write("\n");
 
         return self.buf.toOwnedSlice(self.allocator);
     }
@@ -64,6 +64,36 @@ pub const Formatter = struct {
             .bough, .function, .class, .@"enum" => true,
             else => false,
         };
+    }
+
+    fn needsBlankLine(self: *Formatter, prev: *const Statement, stmt: *const Statement) bool {
+        if (self.suppress_indent) return false;
+        if (prev.type == .comment and isTopLevelDecl(stmt)) {
+            const gap = self.source[prev.token.end..stmt.token.start];
+            return std.mem.countScalar(u8, gap, '\n') > 1 or self.charBeforeOnLine(prev.token.start) != null;
+        }
+        return isTopLevelDecl(stmt) or isTopLevelDecl(prev);
+    }
+
+    fn writeSeparator(self: *Formatter, prev: *const Statement, stmt: *const Statement) Error!void {
+        if (stmt.type == .comment and prev.type != .comment) {
+            // Matching the last written char rules out comments the parser
+            // moved out of an enum, class or switch.
+            if (self.charBeforeOnLine(stmt.token.start)) |char| {
+                if (char == self.buf.getLast()) {
+                    try self.write(" ");
+                    self.suppress_indent = true;
+                    return;
+                }
+            }
+        }
+        try self.write("\n");
+    }
+
+    fn charBeforeOnLine(self: *Formatter, start: usize) ?u8 {
+        const line_start = if (std.mem.lastIndexOfScalar(u8, self.source[0..start], '\n')) |i| i + 1 else 0;
+        const before = std.mem.trimEnd(u8, self.source[line_start..start], " \t");
+        return if (before.len > 0) before[before.len - 1] else null;
     }
 
     const Error = std.mem.Allocator.Error;
@@ -264,15 +294,13 @@ pub const Formatter = struct {
                 } else {
                     try self.write("else");
                 }
-                try self.write(": ");
-                if (p.body.len == 1) {
+                try self.write(":");
+                if (p.body.len == 1 and p.body[0].type != .comment) {
+                    try self.write(" ");
                     self.suppress_indent = true;
                     try self.writeStatement(&p.body[0]);
                 } else {
-                    try self.write("\n");
-                    self.indent += 1;
-                    try self.writeStatements(p.body);
-                    self.indent -= 1;
+                    try self.writeBodyBraces(p.body);
                 }
             },
             .return_expression => |*e| {
@@ -395,10 +423,11 @@ pub const Formatter = struct {
     }
 
     fn writeStatements(self: *Formatter, stmts: []const Statement) Error!void {
-        for (stmts) |*stmt| {
+        for (stmts, 0..) |*stmt, i| {
+            if (i > 0) try self.writeSeparator(&stmts[i - 1], stmt);
             try self.writeStatement(stmt);
-            try self.write("\n");
         }
+        if (stmts.len > 0) try self.write("\n");
     }
 
     fn writeExpression(self: *Formatter, expr: *const Expression) Error!void {

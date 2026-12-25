@@ -585,29 +585,31 @@ pub const Parser = struct {
         var list = std.ArrayList(Statement).empty;
         const has_brace = self.currentIs(.left_brace);
         if (!has_brace) {
-            try self.drainPendingComments(&list);
+            try self.drainCommentsBeforeCurrent(&list);
             try list.append(self.allocator, try self.statement());
-            try self.drainPendingComments(&list);
             return try list.toOwnedSlice(self.allocator);
         }
         self.next();
         while (!self.currentIsOneOf([2]TokenType{ .right_brace, .eof })) {
-            try self.drainPendingComments(&list);
+            try self.drainCommentsBeforeCurrent(&list);
             try list.append(self.allocator, try self.statement());
-            try self.drainPendingComments(&list);
             self.next();
         }
-        try self.drainPendingComments(&list);
+        try self.drainCommentsBeforeCurrent(&list);
         if (has_brace and self.currentIs(.eof)) {
             return self.fail("Missing closing brace", self.current_token, .{});
         }
         return try list.toOwnedSlice(self.allocator);
     }
 
-    fn drainPendingComments(self: *Parser, list: *std.ArrayList(Statement)) !void {
-        if (self.pending_comments.items.len == 0) return;
-        try list.appendSlice(self.allocator, self.pending_comments.items);
-        self.pending_comments.items.len = 0;
+    // Peeking also collects comments past the current token. Those belong to
+    // whatever encloses this block, so they stay pending.
+    fn drainCommentsBeforeCurrent(self: *Parser, list: *std.ArrayList(Statement)) !void {
+        const pending = self.pending_comments.items;
+        var count: usize = 0;
+        while (count < pending.len and pending[count].token.start < self.current_token.start) count += 1;
+        try list.appendSlice(self.allocator, pending[0..count]);
+        self.pending_comments.replaceRangeAssumeCapacity(0, count, &.{});
     }
 
     fn instanceExpression(self: *Parser) Error!Expression {
@@ -852,7 +854,7 @@ pub const Parser = struct {
         const condition = try self.allocate(try self.expression(.lowest));
         self.next();
 
-        const true_body = try self.block();
+        var true_body = try self.block();
         if (!self.peekIs(.@"else")) return .{
             .token = self.current_token,
             .type = .{
@@ -863,9 +865,19 @@ pub const Parser = struct {
                 },
             },
         };
+        const pending = self.pending_comments.items;
+        if (pending.len > 0 and pending[0].token.line == self.current_token.line) {
+            true_body = try std.mem.concat(self.allocator, Statement, &.{ true_body, pending[0..1] });
+            _ = self.pending_comments.orderedRemove(0);
+        }
         self.next();
         self.next();
-        const false_body = try self.block();
+        // A comment ahead of `else if` stays pending for that branch's body;
+        // block() would put it beside the `if` and break the chain.
+        const false_body = if (self.currentIs(.@"if"))
+            try self.allocator.dupe(Statement, &.{try self.statement()})
+        else
+            try self.block();
         return .{
             .token = start,
             .type = .{
