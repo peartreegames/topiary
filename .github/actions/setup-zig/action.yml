@@ -1,0 +1,47 @@
+name: setup-zig
+description: Install a Zig release on a Linux or macOS runner, checked against a pinned SHA-256
+inputs:
+  version:
+    description: Zig version, e.g. 0.17.1
+    required: true
+  sha256:
+    description: The tarball's "shasum" for the runner's platform, from https://ziglang.org/download/index.json
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        SHA256: ${{ inputs.sha256 }}
+      run: |
+        set -euo pipefail
+        case "$(uname -s)" in
+          Linux) os=linux ;;
+          Darwin) os=macos ;;
+          *) echo "::error::setup-zig does not support $(uname -s)"; exit 1 ;;
+        esac
+        case "$(uname -m)" in
+          x86_64) arch=x86_64 ;;
+          arm64 | aarch64) arch=aarch64 ;;
+          *) echo "::error::setup-zig does not support $(uname -m)"; exit 1 ;;
+        esac
+        name="zig-${arch}-${os}-${VERSION}"
+        tarball="${RUNNER_TEMP}/${name}.tar.xz"
+
+        # ziglang.org asks CI to download from its mirrors, so it is only the
+        # fallback. The pinned hash is what makes any of them safe to use.
+        mirrors=$(curl -fsSL --retry 2 --max-time 20 https://ziglang.org/download/community-mirrors.txt | sort -R || true)
+        for base in ${mirrors} "https://ziglang.org/download/${VERSION}"; do
+          echo "Trying ${base}"
+          if curl -fsSL --connect-timeout 10 --max-time 180 -o "${tarball}" "${base}/${name}.tar.xz?source=github-actions" &&
+            echo "${SHA256}  ${tarball}" | shasum -a 256 -c -; then
+            tar -xJf "${tarball}" -C "${RUNNER_TEMP}"
+            rm "${tarball}"
+            echo "${RUNNER_TEMP}/${name}" >> "${GITHUB_PATH}"
+            "${RUNNER_TEMP}/${name}/zig" version
+            exit 0
+          fi
+        done
+        echo "::error::could not download ${name} with SHA-256 ${SHA256}"
+        exit 1
